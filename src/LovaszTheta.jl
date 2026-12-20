@@ -7,6 +7,7 @@ using Graphs
 using LinearAlgebra
 using MathOptInterface
 import Base.*, Base.in
+import Convex: Constant
 
 MOI = MathOptInterface
 
@@ -36,6 +37,14 @@ function make_optimizer(eps)
     return optimizer
 end
 
+function throw_if_not_solved(problem)
+    if problem.status == MOI.INTERRUPTED
+        throw(InterruptException())
+    elseif problem.status != MOI.OPTIMAL
+        throw(Exception("solver returned " + problem.status))
+    end
+end
+
 """
     θ(g::AbstractGraph, w::Convex.AbstractExpr)
 
@@ -43,12 +52,15 @@ Returns λ bounded from below by θ(g, w).  The constraint θ(g, w) ≤ 1 is equ
 w ∈ TH(complement(g)), the theta body of the complement graph.
 """
 function θ(g::AbstractGraph, w::Convex.AbstractExpr; cone::ThetaConeType=Lovasz)
-    # FIXME allow matrix w
+    # TODO allow matrix w
     if size(w)[2] != 1
         throw(DimensionMismatch("Weight must be a vector (size(w) = $(size(w)))."))
     end
     if size(w) != (nv(g), 1)
         throw(DimensionMismatch("Weight vector length, $(size(w)[1]), didn't match number of vertices, $(nv(g))."))
+    end
+    if has_self_loops(g)
+        throw(ArgumentError("Graph must not have self loops"))
     end
 
     λ = Variable()
@@ -101,7 +113,12 @@ julia> problem = minimize(λ, [w in λ*TH(g)])
 TH(g::AbstractGraph, cone::ThetaConeType = Lovasz) = ThetaBody(g, cone)
 
 *(λ::Convex.AbstractExpr, th::ThetaBody) = ThetaBody(th.g, th.cone, λ*th.λ)
-*(λ::Real, th::ThetaBody) = Constant(λ) * th
+function *(λ::Real, th::ThetaBody)
+    if λ <= 0
+        throw(ArgumentError("λ must be non-negative"))
+    end
+    return Constant(λ) * th
+end
 
 *(th::ThetaBody, λ::Convex.AbstractExpr) = λ * th
 *(th::ThetaBody, λ::Real) = λ * th
@@ -134,9 +151,7 @@ function θ(g::AbstractGraph, w::AbstractArray{<:Number, 1}; eps=default_eps, co
     #add_constraint!(λ, w in λ * TH(complement(g), cone))
     problem = minimize(λ)
     solve!(problem, () -> make_optimizer(eps))
-    if problem.status == MOI.INTERRUPTED
-        throw(InterruptException())
-    end
+    throw_if_not_solved(problem)
     return problem.optval
 end
 
@@ -146,39 +161,40 @@ end
 Compute the matrix weighted Lovasz theta function for the given graph.
 """
 function θ(g::AbstractGraph, w::AbstractArray{<:Number, 2}; eps=default_eps)
+    if size(w) != (nv(g), nv(g))
+        throw(DimensionMismatch("Weight matrix size $(size(w)) didn't match number of vertices, $(nv(g))."))
+    end
     x = Variable(nv(g))
     λ = θ(g, x)
     problem = minimize(λ, [ Diagonal(x) ⪰ w ])
     solve!(problem, () -> make_optimizer(eps))
-    if problem.status == MOI.INTERRUPTED
-        throw(InterruptException())
-    end
+    throw_if_not_solved(problem)
     return problem.optval
 end
 
 """
-    θ(g::AbstractGraph)
+    θ⁻(g::AbstractGraph)
 
 Compute the Schrijver theta function for the given graph.
 """
 θ⁻(g::AbstractGraph; eps=default_eps) = θ(g, eps=eps, cone=Schrijver)
 
 """
-    θ(g::AbstractGraph, w::AbstractArray{<:Number, 1})
+    θ⁻(g::AbstractGraph, w::AbstractArray{<:Number, 1})
 
 Compute the weighted Schrijver theta function for the given graph.
 """
 θ⁻(g::AbstractGraph, w::AbstractArray{<:Number, 1}; eps=default_eps) = θ(g, w, eps=eps, cone=Schrijver)
 
 """
-    θ(g::AbstractGraph)
+    θ⁺(g::AbstractGraph)
 
 Compute the Szegedy theta function for the given graph.
 """
 θ⁺(g::AbstractGraph; eps=default_eps) = θ(g, eps=eps, cone=Szegedy)
 
 """
-    θ(g::AbstractGraph, w::AbstractArray{<:Number, 1})
+    θ⁺(g::AbstractGraph, w::AbstractArray{<:Number, 1})
 
 Compute the weighted Szegedy theta function for the given graph.
 """
@@ -196,9 +212,7 @@ function theta_dual_weight(g::AbstractGraph, w::AbstractArray{<:Number, 1}; eps=
     v = Variable(nv(g))
     problem = maximize(w' * v, [ θ(complement(g), v) <= 1 ])
     solve!(problem, () -> make_optimizer(eps))
-    if problem.status == MOI.INTERRUPTED
-        throw(InterruptException())
-    end
+    throw_if_not_solved(problem)
     # Clamp to positive orthant.  Solver can produce numbers slightly below zero.
     return max.(0, evaluate(v))
 end
@@ -232,7 +246,7 @@ diag(T) = w
 |T| = λ
 T[i,j] = 0 for i∼j
 
-`dual` contains the same but for the dual: θ(complement(g), v) = 1, w * v' = λ.
+`dual` contains the same but for the dual: θ(complement(g), v) = 1, w' * v = λ.
 ```
 """
 function theta_solution(g::AbstractGraph, w::AbstractArray{<:Number, 1}; eps=default_eps)
@@ -241,6 +255,9 @@ function theta_solution(g::AbstractGraph, w::AbstractArray{<:Number, 1}; eps=def
     end
     if minimum(w) < 0
         throw(DomainError("Weight vector must be non-negative."))
+    end
+    if has_self_loops(g)
+        throw(ArgumentError("Graph must not have self loops"))
     end
 
     tol = eps * 100
@@ -255,9 +272,7 @@ function theta_solution(g::AbstractGraph, w::AbstractArray{<:Number, 1}; eps=def
 
     problem = minimize(λ, constraints)
     solve!(problem, () -> make_optimizer(eps))
-    if problem.status == MOI.INTERRUPTED
-        throw(InterruptException())
-    end
+    throw_if_not_solved(problem)
 
     λ = evaluate(λ)
     # Schur product with adjacency matrix is used to clean up near-zero values that should be
@@ -283,7 +298,7 @@ function theta_solution(g::AbstractGraph, w::AbstractArray{<:Number, 1}; eps=def
     T = Hermitian(sqrt.(invB * invB') .* B .* R)
     T[diagind(T)] .= w
     @assert isposdef(T + tol*I)
-    @assert abs(maximum(eigvals(T)) - λ) > -tol
+    @assert abs(maximum(eigvals(T)) - λ) < tol
     @assert norm(diag(T) - w) < tol
     @assert norm(T .* adjacency_matrix(g)) < tol
 
@@ -299,6 +314,8 @@ function theta_solution(g::AbstractGraph, w::AbstractArray{<:Number, 1}; eps=def
     Rc = Hermitian(sqrt.(v) * sqrt.(v)')
 
     Yc = (sqrt.(w⁻¹) * sqrt.(w⁻¹)') .* T
+    # This handles entries where w==0.
+    Yc[diagind(Yc)[w⁻¹ .== 0]] .= 1
     @assert norm(adjacency_matrix(g) .* Yc) < tol
     @assert minimum(eigvals(Yc - sqrt.(v) * sqrt.(v)')) > -tol
     @assert norm(diag(Yc) .- ones(nv(g))) < tol
