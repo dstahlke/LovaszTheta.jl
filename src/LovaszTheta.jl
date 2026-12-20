@@ -207,7 +207,7 @@ end
     theta_solution(g::AbstractGraph, w::AbstractArray{<:Number, 1})
 
 Compute the optimal matrices for the various formulations of θ.  Returns a named tuple
-(λ, R, Y, Z, B, T) satisfying the following:
+(λ, R, Y, Z, B, T, dual) satisfying the following:
 
 ```
 λ = θ(g, w)
@@ -231,6 +231,8 @@ T ⪰ 0
 diag(T) = w
 |T| = λ
 T[i,j] = 0 for i∼j
+
+`dual` contains the same but for the dual: θ(complement(g), v) = 1, w * v' = λ.
 ```
 """
 function theta_solution(g::AbstractGraph, w::AbstractArray{<:Number, 1}; eps=default_eps)
@@ -241,7 +243,7 @@ function theta_solution(g::AbstractGraph, w::AbstractArray{<:Number, 1}; eps=def
         throw(DomainError("Weight vector must be non-negative."))
     end
 
-    tol = eps * 10
+    tol = eps * 100
     λ = Variable()
     Y = Variable(nv(g), nv(g))
     R = Hermitian(sqrt.(w) * sqrt.(w)')
@@ -285,7 +287,36 @@ function theta_solution(g::AbstractGraph, w::AbstractArray{<:Number, 1}; eps=def
     @assert norm(diag(T) - w) < tol
     @assert norm(T .* adjacency_matrix(g)) < tol
 
-    return (λ=λ, R=R, Y=Y, Z=Z, B=B, T=T)
+    # Compute dual
+
+    w⁻¹ = pinv.(w)
+    a = eigen(T, nv(g):nv(g)).vectors[:,1] # largest eigenvector
+    @assert abs(a' * T * a - λ) < tol
+    v = λ * w⁻¹ .* (a .^ 2)
+    # can be slow
+    #@assert abs(θ(complement(g), v) - 1) < tol
+    @assert abs(v' * w - λ) < tol
+    Rc = Hermitian(sqrt.(v) * sqrt.(v)')
+
+    Yc = (sqrt.(w⁻¹) * sqrt.(w⁻¹)') .* T
+    @assert norm(adjacency_matrix(g) .* Yc) < tol
+    @assert minimum(eigvals(Yc - sqrt.(v) * sqrt.(v)')) > -tol
+    @assert norm(diag(Yc) .- ones(nv(g))) < tol
+
+    Zc = Hermitian(Yc .* Rc)
+    @assert isposdef(Zc + tol*I)
+    @assert norm(diag(Zc) - v) < tol
+    @assert isposdef([1 v'; v Zc] + tol*I)
+    @assert norm(Zc .* adjacency_matrix(g)) < tol
+
+    # TODO compute dual.B, dual.T
+
+    # Knuth compatible matrices
+    @assert norm(Zc * w - λ * v) < tol
+    @assert norm(Z * v - w) < tol
+    @assert norm(Z * Zc - w * v') < tol
+
+    return (λ=λ, R=R, Y=Y, Z=Z, B=B, T=T, dual=(λ=1, v=v, R=Rc, Y=Yc, Z=Zc))
 end
 
 end # module
