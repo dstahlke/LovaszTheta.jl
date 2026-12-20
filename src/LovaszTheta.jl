@@ -40,8 +40,8 @@ end
 function throw_if_not_solved(problem)
     if problem.status == MOI.INTERRUPTED
         throw(InterruptException())
-    elseif problem.status != MOI.OPTIMAL
-        throw(Exception("solver returned " + problem.status))
+    elseif problem.status ∉ (MOI.OPTIMAL, MOI.ALMOST_OPTIMAL)
+        error("solver returned $(problem.status)")
     end
 end
 
@@ -96,6 +96,9 @@ struct ThetaBody
         if size(λ) != (1,1)
             throw(DimensionMismatch("λ must be a scalar (size was $(size(λ)))"))
         end
+        if has_self_loops(g)
+            throw(ArgumentError("Graph must not have self loops"))
+        end
         return new(g, cone, λ)
     end
 end
@@ -114,7 +117,7 @@ TH(g::AbstractGraph, cone::ThetaConeType = Lovasz) = ThetaBody(g, cone)
 
 *(λ::Convex.AbstractExpr, th::ThetaBody) = ThetaBody(th.g, th.cone, λ*th.λ)
 function *(λ::Real, th::ThetaBody)
-    if λ <= 0
+    if λ < 0
         throw(ArgumentError("λ must be non-negative"))
     end
     return Constant(λ) * th
@@ -144,7 +147,7 @@ function θ(g::AbstractGraph, w::AbstractArray{<:Number, 1}; eps=default_eps, co
         throw(DimensionMismatch("Weight vector length, $(length(w)), didn't match number of vertices, $(nv(g))."))
     end
     if minimum(w) < 0
-        throw(DomainError("Weight vector must be non-negative."))
+        throw(DomainError(w, "Weight vector must be non-negative."))
     end
     λ = θ(g, Constant(w); cone=cone)
     #λ = Variable()
@@ -254,7 +257,10 @@ function theta_solution(g::AbstractGraph, w::AbstractArray{<:Number, 1}; eps=def
         throw(DimensionMismatch("Weight vector length, $(length(w)), didn't match number of vertices, $(nv(g))."))
     end
     if minimum(w) < 0
-        throw(DomainError("Weight vector must be non-negative."))
+        throw(DomainError(w, "Weight vector must be non-negative."))
+    end
+    if all(iszero, w)
+        throw(DomainError(w, "Weight vector must not be all zeros (no dual solution exists)."))
     end
     if has_self_loops(g)
         throw(ArgumentError("Graph must not have self loops"))
